@@ -1,0 +1,325 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Sudoku Auto-Solver with Fireworks - CodeFeel</title>
+    <style>
+        :root { 
+            --bg-dark: #121212; --cell-bg: #1e1e1e; --text-main: #e0e0e0;
+            --accent: #03dac6; --error: #cf6679; --highlight: #bb86fc; --line-color: #333;
+        }
+        body { 
+            font-family: 'Segoe UI', sans-serif; background: var(--bg-dark); color: var(--text-main);
+            display: flex; flex-direction: column; align-items: center; margin: 0; padding: 20px; 
+        }
+        header { text-align: center; margin-bottom: 20px; }
+        main { width: 100%; max-width: 450px; position: relative; }
+        #canvas-wrapper { 
+            width: 100%; aspect-ratio: 1 / 1; background: var(--cell-bg); 
+            box-shadow: 0 10px 30px rgba(0,0,0,0.5); cursor: pointer; border-radius: 4px; overflow: hidden;
+        }
+        canvas { width: 100%; height: 100%; display: block; }
+        footer { margin-top: 25px; display: flex; gap: 10px; flex-wrap: wrap; justify-content: center; }
+        button { 
+            padding: 10px 15px; cursor: pointer; border: 1.5px solid var(--accent); 
+            background: transparent; color: var(--accent); font-weight: bold; border-radius: 4px;
+            transition: 0.2s;
+        }
+        button:hover { background: var(--accent); color: #000; }
+        #simBtn { border-color: var(--highlight); color: var(--highlight); }
+        #simBtn:hover { background: var(--highlight); color: #000; }
+        #autoSolveBtn { border-color: #ffb74d; color: #ffb74d; }
+        #autoSolveBtn:hover { background: #ffb74d; color: #000; }
+        #msg { margin-top: 15px; font-weight: 500; height: 1.5em; text-align: center; color: #e0e0e0; }
+    </style>
+</head>
+<body>
+
+    <header>
+        <h1>Sudoku <span style="color:#ffb74d">Auto</span> & 🎇</h1>
+        <p>오답을 수정하며 정답을 찾으면 폭죽! 완성 시 피날레 축제!</p>
+    </header>
+
+    <main>
+        <div id="canvas-wrapper">
+            <canvas id="sudokuCanvas"></canvas>
+        </div>
+        <p id="msg" aria-live="polite">게임을 시작하거나 버튼을 눌러보세요.</p>
+    </main>
+
+    <footer>
+        <button id="simBtn">초보자 설명서 ▶</button>
+        <button id="autoSolveBtn">문제 풀이 ⏳</button>
+        <button onclick="initGame()">새 문제 (랜덤)</button>
+    </footer>
+
+    <script>
+        const canvas = document.getElementById('sudokuCanvas');
+        const ctx = canvas.getContext('2d');
+        const msg = document.getElementById('msg');
+        
+        let size, cellSize, selected = { r: -1, c: -1 };
+        let board = [], initial = [], solution = [];
+        
+        let simState = { active: false, step: 0, targetR: -1, targetC: -1, targetVal: -1 };
+        let autoSolveState = { active: false, targetR: -1, targetC: -1 };
+
+        let particles = [];
+        let finaleTimer = null; // 피날레 애니메이션 관리를 위한 타이머
+
+        const delay = ms => new Promise(res => setTimeout(res, ms));
+
+        function generateRandomSudoku() {
+            const seed = [
+                [1,2,3,4,5,6,7,8,9], [4,5,6,7,8,9,1,2,3], [7,8,9,1,2,3,4,5,6],
+                [2,3,1,5,6,4,8,9,7], [5,6,4,8,9,7,2,3,1], [8,9,7,2,3,1,5,6,4],
+                [3,1,2,6,4,5,9,7,8], [6,4,5,9,7,8,3,1,2], [9,7,8,3,1,2,6,4,5]
+            ];
+            const nums = [1,2,3,4,5,6,7,8,9].sort(() => Math.random() - 0.5);
+            const shuffled = seed.map(row => row.map(v => nums[v-1]));
+            for(let i=0; i<9; i+=3) {
+                const block = shuffled.slice(i, i+3).sort(() => Math.random() - 0.5);
+                shuffled.splice(i, 3, ...block);
+            }
+            solution = shuffled.map(row => [...row]);
+            board = shuffled.map(row => row.map(v => Math.random() > 0.4 ? v : 0));
+            initial = board.map(row => [...row]);
+        }
+
+        // --- 업그레이드된 폭죽 파티클 클래스 ---
+        class Particle {
+            constructor(x, y, color, isFinale = false) {
+                this.x = x;
+                this.y = y;
+                this.color = color;
+                
+                // [변경점 1] 폭죽 퍼지는 속도 증가 (피날레는 더 빠름)
+                const speedMultiplier = isFinale ? 15 : 10;
+                this.vx = (Math.random() - 0.5) * speedMultiplier;
+                this.vy = (Math.random() - 0.5) * speedMultiplier;
+                
+                // [변경점 2] 체공 시간 조절
+                this.life = isFinale ? (Math.random() * 40 + 40) : (Math.random() * 20 + 30);
+                this.maxLife = this.life;
+                this.opacity = 1;
+
+                // [변경점 3] 파티클 입자 크기 확대 (기존 2 고정 -> 일반 2~4, 피날레 4~7)
+                this.radius = isFinale ? (Math.random() * 3 + 4) : (Math.random() * 2 + 2);
+            }
+
+            update() {
+                this.x += this.vx;
+                this.y += this.vy;
+                this.vy += 0.15; // 중력 (약간 강하게 조절)
+                this.life--;
+                this.opacity = Math.max(0, this.life / this.maxLife); // 서서히 흐려짐
+            }
+
+            draw() {
+                ctx.save();
+                ctx.globalAlpha = this.opacity;
+                ctx.fillStyle = this.color;
+                ctx.beginPath();
+                ctx.arc(this.x, this.y, this.radius, 0, Math.PI * 2);
+                ctx.fill();
+                ctx.restore();
+            }
+        }
+
+        // 폭죽 생성 함수 (isFinale 파라미터 추가)
+        function createFirework(x, y, isFinale = false) {
+            // 형광 노랑, 시안 색상 등 화려한 색상 추가
+            const colors = ['#03dac6', '#bb86fc', '#ffb74d', '#cf6679', '#ffffff', '#ffff00', '#00e5ff'];
+            
+            // [변경점 4] 파티클 개수 증가 (일반 40개, 피날레 80개)
+            const particleCount = isFinale ? 80 : 40; 
+            
+            for (let i = 0; i < particleCount; i++) {
+                const color = colors[Math.floor(Math.random() * colors.length)];
+                particles.push(new Particle(x, y, color, isFinale));
+            }
+
+            // 파티클이 방금 배열에 들어왔다면 즉시 화면 갱신 유도
+            if (particles.length === particleCount) {
+                draw();
+            }
+        }
+
+        function draw() {
+            ctx.clearRect(0, 0, size, size);
+            
+            if (simState.active) {
+                ctx.fillStyle = 'rgba(187, 134, 252, 0.2)';
+                if (simState.step >= 1) ctx.fillRect(simState.targetC * cellSize, simState.targetR * cellSize, cellSize, cellSize);
+                if (simState.step === 2) ctx.fillRect(0, simState.targetR * cellSize, size, cellSize);
+                if (simState.step === 3) ctx.fillRect(simState.targetC * cellSize, 0, cellSize, size);
+            } else if (autoSolveState.active && autoSolveState.targetR !== -1) {
+                ctx.fillStyle = 'rgba(255, 183, 77, 0.2)';
+                ctx.fillRect(0, autoSolveState.targetR * cellSize, size, cellSize);
+                ctx.fillRect(autoSolveState.targetC * cellSize, 0, cellSize, size);
+                ctx.fillStyle = 'rgba(255, 183, 77, 0.4)';
+                ctx.fillRect(autoSolveState.targetC * cellSize, autoSolveState.targetR * cellSize, cellSize, cellSize);
+            } else if (selected.r !== -1) {
+                ctx.fillStyle = '#2a2a2a';
+                ctx.fillRect(selected.c * cellSize, selected.r * cellSize, cellSize, cellSize);
+            }
+
+            for (let i = 0; i <= 9; i++) {
+                ctx.beginPath();
+                ctx.lineWidth = (i % 3 === 0) ? 2 : 0.5;
+                ctx.strokeStyle = (i % 3 === 0) ? '#555' : '#333';
+                ctx.moveTo(0, i * cellSize); ctx.lineTo(size, i * cellSize);
+                ctx.moveTo(i * cellSize, 0); ctx.lineTo(i * cellSize, size);
+                ctx.stroke();
+            }
+
+            ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+            board.forEach((row, r) => {
+                row.forEach((val, c) => {
+                    if (val !== 0 || (simState.active && r === simState.targetR && c === simState.targetC && simState.step >= 1)) {
+                        let displayVal = val;
+                        ctx.fillStyle = initial[r][c] !== 0 ? '#fff' : (displayVal === solution[r][c] ? '#03dac6' : '#cf6679');
+                        
+                        if (simState.active && r === simState.targetR && c === simState.targetC) {
+                            displayVal = simState.targetVal;
+                            ctx.fillStyle = '#bb86fc';
+                        }
+
+                        if (displayVal !== 0) {
+                            ctx.font = `${cellSize * 0.5}px sans-serif`;
+                            ctx.fillText(displayVal, c * cellSize + cellSize / 2, r * cellSize + cellSize / 2);
+                        }
+                    }
+                });
+            });
+
+            // 폭죽 파티클 그리기
+            particles.forEach((p, i) => {
+                p.update();
+                p.draw();
+                if (p.life <= 0) {
+                    particles.splice(i, 1);
+                }
+            });
+
+            if (particles.length > 0) {
+                requestAnimationFrame(draw);
+            }
+        }
+
+        async function runSimulation() {
+            if (simState.active || autoSolveState.active) return; 
+            let emptyCells = [];
+            board.forEach((row, r) => row.forEach((v, c) => { if(v === 0) emptyCells.push({r, c}); }));
+            if (emptyCells.length === 0) { msg.textContent = "빈칸이 없습니다!"; return; }
+            
+            const target = emptyCells[0]; 
+            simState = { active: true, step: 0, targetR: target.r, targetC: target.c, targetVal: solution[target.r][target.c] };
+            
+            simState.step = 1; msg.textContent = `[1단계] 빈칸에 정답 숫자(${simState.targetVal}) 임시 입력.`; draw(); await delay(3000);
+            simState.step = 2; msg.textContent = `[2단계] 가로줄(행) 중복 확인. (통과!)`; draw(); await delay(3000);
+            simState.step = 3; msg.textContent = `[3단계] 세로줄(열) 중복 확인. (통과!)`; draw(); await delay(3000);
+            
+            msg.style.color = "#03dac6"; msg.textContent = `[4단계] 완벽합니다!`;
+            simState.active = false; 
+            board[target.r][target.c] = simState.targetVal; initial[target.r][target.c] = simState.targetVal; 
+            draw();
+            await delay(3000); msg.style.color = "#e0e0e0"; msg.textContent = "이제 직접 빈칸을 채워보세요!";
+        }
+
+        async function runAutoSolve() {
+            if (simState.active || autoSolveState.active) return;
+            autoSolveState.active = true;
+            msg.style.color = "#ffb74d";
+            msg.textContent = "무작위 대입 진행 중... (빈칸 채우기 -> 오답 무한 수정)";
+
+            while (autoSolveState.active) {
+                let incorrectCells = [];
+
+                for (let r = 0; r < 9; r++) {
+                    for (let c = 0; c < 9; c++) {
+                        if (initial[r][c] === 0) {
+                            if (board[r][c] === 0 || board[r][c] !== solution[r][c]) {
+                                incorrectCells.push({r, c});
+                            }
+                        }
+                    }
+                }
+
+                // [변경점 5] 모든 정답을 찾았을 때 피날레 폭죽 3초간 발생 로직
+                if (incorrectCells.length === 0) {
+                    msg.style.color = "#03dac6";
+                    msg.textContent = "🎉 완벽합니다! 3초간 승리의 피날레를 감상하세요!";
+                    autoSolveState.active = false;
+                    autoSolveState.targetR = -1;
+                    autoSolveState.targetC = -1;
+                    draw(); // 하이라이트 지우기
+
+                    let finaleDuration = 0;
+                    // 0.25초마다 캔버스 무작위 위치에 거대 폭죽 발사
+                    finaleTimer = setInterval(() => {
+                        const randomX = Math.random() * size;
+                        const randomY = Math.random() * (size * 0.8); // 약간 위쪽에서 주로 터지도록
+                        createFirework(randomX, randomY, true); // true = 피날레 모드
+                        
+                        finaleDuration += 250;
+                        if (finaleDuration >= 3000) {
+                            clearInterval(finaleTimer);
+                            msg.textContent = "새 문제를 시작해 보세요!";
+                        }
+                    }, 250);
+
+                    break; // 무작위 대입 루프 종료
+                }
+
+                const target = incorrectCells[Math.floor(Math.random() * incorrectCells.length)];
+                const randomNum = Math.floor(Math.random() * 9) + 1;
+
+                autoSolveState.targetR = target.r;
+                autoSolveState.targetC = target.c;
+                board[target.r][target.c] = randomNum;
+
+                // 단일 정답 적중 시 (약간 커진 기본 폭죽)
+                if (randomNum === solution[target.r][target.c]) {
+                    const centerX = target.c * cellSize + cellSize / 2;
+                    const centerY = target.r * cellSize + cellSize / 2;
+                    createFirework(centerX, centerY, false);
+                }
+
+                draw();
+                await delay(1000); 
+            }
+        }
+
+        document.getElementById('simBtn').addEventListener('click', runSimulation);
+        document.getElementById('autoSolveBtn').addEventListener('click', runAutoSolve);
+
+        function initGame() {
+            simState.active = false;
+            autoSolveState.active = false; 
+            
+            // 새 게임 시작 시 진행 중인 피날레 취소 및 화면 정리
+            if (finaleTimer) clearInterval(finaleTimer);
+            particles = []; 
+            
+            generateRandomSudoku();
+            resize();
+            msg.style.color = "#e0e0e0";
+            msg.textContent = "새로운 문제가 생성되었습니다.";
+        }
+
+        function resize() {
+            const containerWidth = canvas.parentElement.clientWidth;
+            canvas.width = containerWidth * devicePixelRatio;
+            canvas.height = containerWidth * devicePixelRatio;
+            ctx.scale(devicePixelRatio, devicePixelRatio);
+            size = containerWidth; cellSize = size / 9;
+            draw();
+        }
+
+        window.addEventListener('resize', resize);
+        initGame();
+    </script>
+</body>
+</html>
